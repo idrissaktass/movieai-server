@@ -93,7 +93,7 @@ const shuffle = (arr) => {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-function buildDiscoverParams({ mood, time, company, providers, region, world, maxRuntime }) {
+function buildDiscoverParams({ mood, time, company, providers, region, world, country, relaxed, maxRuntime }) {
   const m = MOODS[mood] || MOODS.surprise;
   const c = COMPANY[company] || COMPANY.solo;
   const t = TIMES[time] || TIMES.any;
@@ -106,6 +106,19 @@ function buildDiscoverParams({ mood, time, company, providers, region, world, ma
   };
 
   if (m.genres) p.with_genres = m.genres;
+
+  // Belirli bir ülke: kataloglar küçük, eşikleri düşür
+  if (country) {
+    p.with_origin_country = country;
+    p["vote_count.gte"] = String(Math.min(c.minVotes || 120, 300));
+    p["vote_average.gte"] = mood === "surprise" ? "7.0" : "6.3";
+  }
+  // Havuz boş kalırsa: ruh hali türlerini bırak, eşikleri gevşet (ülke korunur)
+  if (relaxed) {
+    delete p.with_genres;
+    p["vote_count.gte"] = "50";
+    p["vote_average.gte"] = "6.0";
+  }
 
   const lte = maxRuntime || t.lte;
   if (lte) p["with_runtime.lte"] = String(lte);
@@ -129,14 +142,17 @@ function buildDiscoverParams({ mood, time, company, providers, region, world, ma
 async function fetchCandidates(opts, excludeSet) {
   const base = buildDiscoverParams(opts);
   // Popüler + çok beğenilen karışımı: hem tanıdık hem kaliteli havuz
-  const sorts = opts.world
+  const sorts = opts.world || opts.country
     ? ["vote_average.desc", "vote_average.desc", "popularity.desc", "popularity.desc"]
     : ["popularity.desc", "popularity.desc", "vote_average.desc"];
 
   const pages = sorts.map((sort_by, i) => ({
     ...base,
     sort_by,
-    page: String(i % 2 === 0 ? 1 + Math.floor(Math.random() * 3) : 4 + Math.floor(Math.random() * 4)),
+    // Tek ülkenin kataloğu küçük: ilk iki sayfa yeterli, uzak sayfalar boş döner
+    page: opts.country
+      ? String(1 + (i % 2))
+      : String(i % 2 === 0 ? 1 + Math.floor(Math.random() * 3) : 4 + Math.floor(Math.random() * 4)),
   }));
 
   const responses = await Promise.allSettled(pages.map((p) => tmdb("/discover/movie", p)));
@@ -147,7 +163,7 @@ async function fetchCandidates(opts, excludeSet) {
     if (r.status !== "fulfilled") continue;
     for (const m of r.value.results || []) {
       if (seen.has(m.id) || excludeSet.has(m.id) || !m.poster_path) continue;
-      if (opts.world && m.original_language === "en") continue;
+      if (opts.world && !opts.country && m.original_language === "en") continue;
       seen.add(m.id);
       pool.push(m);
     }
@@ -194,9 +210,10 @@ function templateWhy(movie, opts, tasteGenreIds, index = 0) {
   if (tasteGenre) reasons.push(`because you love ${GENRE_NAMES[tasteGenre]}`);
   if (rating >= 8 && votes >= 5000) reasons.push(`one of the best-rated of its kind`);
   else if (rating >= 7.3 && votes >= 1000) reasons.push(`★${rating.toFixed(1)} from ${Math.floor(votes / 1000)}k+ viewers`);
-  if (opts.world && movie.original_language !== "en" && movie.production_countries?.[0]) {
-    reasons.push(`straight from ${movie.production_countries[0].name}`);
-  }
+  const origin = opts.country
+    ? movie.production_countries?.find((c) => c.iso_3166_1 === opts.country)
+    : opts.world && movie.original_language !== "en" ? movie.production_countries?.[0] : null;
+  if (origin) reasons.push(`straight from ${origin.name}`);
   if (year && year >= thisYear - 1) reasons.push("a fresh release");
   else if (year && year < 1990) reasons.push(`a ${Math.floor(year / 10) * 10}s classic`);
   if (movie.runtime && movie.runtime <= 100) reasons.push(`only ${fmtRuntime(movie.runtime)}`);
@@ -228,7 +245,7 @@ async function aiRank(pool, opts, user, count) {
 
   const prompt = `You pick tonight's movie for one specific person. Pick the ${count} BEST candidates for them, best first.
 
-Tonight: mood=${(MOODS[opts.mood] || MOODS.surprise).label}; time=${(TIMES[opts.time] || TIMES.any).label}; context=${(COMPANY[opts.company] || COMPANY.solo).label}${opts.world ? "; wants world (non-English) cinema" : ""}.
+Tonight: mood=${(MOODS[opts.mood] || MOODS.surprise).label}; time=${(TIMES[opts.time] || TIMES.any).label}; context=${(COMPANY[opts.company] || COMPANY.solo).label}${opts.country ? `; wants a film from country ${opts.country} (ISO code)` : opts.world ? "; wants world (non-English) cinema" : ""}.
 Their taste:
 - liked: ${likes.join(", ") || "unknown"}
 - recently watched: ${watched.join(", ") || "unknown"}
@@ -298,7 +315,7 @@ async function enrich(movie, region) {
 /* ─────────────── ROUTE ─────────────── */
 /**
  * POST /api/tonight
- * body: { mood, time, company, providers:number[], region:"TR", world:boolean,
+ * body: { mood, time, company, providers:number[], region:"TR", world:boolean, country?:"IR",
  *         tasteGenres:string[], exclude:number[], fresh:boolean, count:number, maxRuntime?:number }
  * fresh=true → yeni oturum (ücretsiz kullanıcı limitinden düşer), false → değiştirme/yedek doldurma.
  */
@@ -310,6 +327,7 @@ router.post("/", authMiddleware, async (req, res) => {
     providers = [],
     region: rawRegion = "US",
     world = false,
+    country: rawCountry = null,
     tasteGenres = [],
     exclude = [],
     fresh = true,
@@ -319,6 +337,7 @@ router.post("/", authMiddleware, async (req, res) => {
 
   const region = /^[A-Z]{2}$/.test(String(rawRegion).toUpperCase()) ? String(rawRegion).toUpperCase() : "US";
   const count = Math.min(Math.max(Number(rawCount) || 8, 1), 10);
+  const country = /^[A-Z]{2}$/.test(String(rawCountry || "").toUpperCase()) ? String(rawCountry).toUpperCase() : null;
   const user = req.user;
 
   try {
@@ -341,7 +360,7 @@ router.post("/", authMiddleware, async (req, res) => {
     ]);
 
     const opts = {
-      mood, time, company, region, world: !!world,
+      mood, time, company, region, country, world: !country && !!world,
       providers: (Array.isArray(providers) ? providers : []).map(Number).filter(Boolean),
       tasteGenres: Array.isArray(tasteGenres) ? tasteGenres.slice(0, 5) : [],
       maxRuntime: Number(maxRuntime) || null,
@@ -351,6 +370,9 @@ router.post("/", authMiddleware, async (req, res) => {
     let pool = await fetchCandidates(opts, excludeSet);
     if (pool.length < count && opts.providers.length) {
       pool = pool.concat(await fetchCandidates({ ...opts, providers: [] }, new Set([...excludeSet, ...pool.map((m) => m.id)])));
+    }
+    if (pool.length < count && opts.country) {
+      pool = pool.concat(await fetchCandidates({ ...opts, relaxed: true }, new Set([...excludeSet, ...pool.map((m) => m.id)])));
     }
     if (pool.length < count && opts.world) {
       pool = pool.concat(await fetchCandidates({ ...opts, world: false }, new Set([...excludeSet, ...pool.map((m) => m.id)])));
