@@ -11,6 +11,8 @@ import { Server } from "socket.io";
 import http from "http";
 import platformRoutes from "./routes/platform.js";
 import premiumRoutes from "./routes/premium.js";
+import tonightRoutes from "./routes/tonight.js";
+import atlasRoutes from "./routes/atlas.js";
 
 dotenv.config();
 
@@ -25,6 +27,8 @@ app.use("/api/discover", recommendRoute);
 app.use("/api/watchparty", watchPartyRoutes);
 app.use("/api/platform", platformRoutes);
 app.use("/api/premium", premiumRoutes);
+app.use("/api/tonight", tonightRoutes);
+app.use("/api/atlas", atlasRoutes);
 
 /* ================= DATABASE ================= */
 
