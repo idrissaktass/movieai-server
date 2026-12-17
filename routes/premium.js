@@ -35,7 +35,12 @@ router.post("/sync", async (req, res) => {
     );
 
     const entitlements = response?.data?.subscriber?.entitlements || {};
-    premium = entitlements[ENTITLEMENT_ID] || null;
+    const ent = entitlements[ENTITLEMENT_ID] || null;
+    // v1 API süresi dolmuş entitlement'ları da döner: sadece aktif olanı say
+    const expiresAt = ent?.grace_period_expires_date || ent?.expires_date;
+    const isActive = !!ent && (!expiresAt || new Date(expiresAt) > new Date());
+    premium = isActive ? ent : null;
+    console.log(`RC Sync: appUserId=${appUserId} entitlement=${!!ent} active=${isActive}`);
   } catch (err) {
     rcReachable = false;
     console.error("RC Sync Error:", err.response?.data || err.message);
