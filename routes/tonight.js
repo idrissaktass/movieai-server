@@ -8,6 +8,7 @@ import fetch from "node-fetch";
 import OpenAI from "openai";
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
+import { resolvePremium } from "../utils/premium.js";
 
 const router = express.Router();
 
@@ -29,7 +30,7 @@ const authMiddleware = async (req, res, next) => {
     const user = await User.findById(decoded.id);
     if (!user) return res.status(401).json({ error: "Kullanıcı bulunamadı" });
     req.user = user;
-    req.isPremium = !!user.isPremium;
+    req.isPremium = await resolvePremium(user);
     next();
   } catch {
     return res.status(401).json({ error: "Geçersiz token" });

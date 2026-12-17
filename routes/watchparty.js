@@ -2,6 +2,7 @@ import express from "express";
 import crypto from "crypto";
 import WatchParty from "../models/WatchParty.js";
 import User from "../models/User.js";
+import { resolvePremium } from "../utils/premium.js";
 import jwt from "jsonwebtoken";
 import OpenAI from "openai";
 import fetch from "node-fetch";
@@ -21,6 +22,7 @@ const authMiddleware = async (req, res, next) => {
     if (!user) return res.status(401).json({ error: "User not found" });
 
     req.user = user;
+    await resolvePremium(user); // user.isPremium alanını gerekirse RC ile düzeltir
     req.userId = decoded.id;
     next();
   } catch {

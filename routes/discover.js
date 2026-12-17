@@ -4,6 +4,7 @@ import OpenAI from "openai";
 import "dotenv/config";
 import express from "express";
 import User from "../models/User.js";
+import { resolvePremium } from "../utils/premium.js";
 import jwt from "jsonwebtoken";
 import { buildTasteProfile } from "../utils/tasteProfiler.js";
 
@@ -33,7 +34,7 @@ const authMiddleware = async (req, res, next) => {
 
     req.user = user;
     req.userId = decoded.id;
-    req.isPremium = user.isPremium || false;
+    req.isPremium = await resolvePremium(user);
 
 
     next();
